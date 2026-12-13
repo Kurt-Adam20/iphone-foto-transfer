@@ -39,7 +39,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "PyGObject installeren mislukt" }
           pip install -r requirements.txt pyinstaller
           if ($LASTEXITCODE -ne 0) { throw "pakketten installeren mislukt" }
-          python -c "import gi; gi.require_version('Adw','1'); from gi.repository import Adw, Gtk; print('GTK', Gtk.get_major_version(), Gtk.get_minor_version())"
+          python -c "import os; os.add_dll_directory(r'C:\gtk\bin'); import gi; gi.require_version('Adw','1'); from gi.repository import Adw, Gtk; print('GTK', Gtk.get_major_version(), Gtk.get_minor_version())"
 
       - name: Test met nep-iPhone (kopiëren + screenshot)
         shell: pwsh

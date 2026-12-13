@@ -15,7 +15,13 @@ from collections import Counter, OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import gi
+if sys.platform.startswith("win") and not getattr(sys, "frozen", False):
+    # Windows-Python zoekt DLL's niet via PATH: wijs de GTK-map expliciet aan
+    for _d in (os.environ.get("GTK_BIN"), r"C:\gtk\bin"):
+        if _d and os.path.isdir(_d):
+            os.add_dll_directory(_d)
+
+import gi  # noqa: E402
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
