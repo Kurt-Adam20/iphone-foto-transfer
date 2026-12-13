@@ -31,6 +31,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import core  # noqa: E402
+import deleter  # noqa: E402
 import devices  # noqa: E402
 from source import LocalSource  # noqa: E402
 from preview import PreviewPage  # noqa: E402
@@ -227,6 +228,10 @@ class Window(Adw.ApplicationWindow):
         self.swipe_btn.add_css_class("pill-btn")
         self.swipe_btn.connect("clicked", self.on_swipe)
         hb.pack_end(self.swipe_btn)
+        self.refresh_btn = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Opnieuw inlezen")
+        self.refresh_btn.add_css_class("flat")
+        self.refresh_btn.connect("clicked", lambda *_: self.on_refresh())
+        hb.pack_start(self.refresh_btn)
         self.selall_btn = Gtk.Button(label="Selecteer alles")
         self.selall_btn.add_css_class("flat")
         self.selall_btn.connect("clicked", self.on_select_all)
@@ -293,7 +298,8 @@ class Window(Adw.ApplicationWindow):
         gsw.set_child(self.grid)
         self.stack.add_named(gsw, "grid")
 
-        self.swipe_page = SwipePage(on_close=lambda: self._set_page("grid"), on_change=self._swipe_change)
+        self.swipe_page = SwipePage(on_close=lambda: self._set_page("grid"), on_change=self._swipe_change,
+                                    on_delete=self.confirm_delete)
         self.stack.add_named(self.swipe_page, "swipe")
         self.preview_page = PreviewPage(on_close=lambda: self._set_page("grid"), on_toggle=self._swipe_change)
         self.stack.add_named(self.preview_page, "preview")
@@ -310,6 +316,9 @@ class Window(Adw.ApplicationWindow):
         self.sw_heic = self._switch(bar, "HEIC omzetten naar JPG", False)
         self.sw_live = self._switch(bar, "Live Photos meenemen", True)
         self.sw_dupe = self._switch(bar, "Dubbele overslaan", True)
+        self.sw_move = self._switch(bar, "Verplaatsen (van iPhone wissen)", True)
+        self.sw_move.set_tooltip_text("Na kopiëren en controleren wordt het origineel van de iPhone gewist. "
+                                      "Het staat daarna 30 dagen in Recent verwijderd.")
         for s in (self.sw_live,):
             s.connect("notify::active", lambda *_: self.update_summary())
         spacer = Gtk.Box(hexpand=True)
@@ -1000,6 +1009,11 @@ class Window(Adw.ApplicationWindow):
         self.preview_page.open(self.visible_objs(), obj)
 
     def _set_page(self, name):
+        pend = getattr(self, "_pending_items", None)
+        if name == "grid" and pend is not None:
+            self._pending_items = None
+            self._scan_done(pend, None)
+            return
         self.state = name
         if hasattr(self, "swipe_btn"):
             self.swipe_btn.set_visible(name == "grid")
@@ -1019,9 +1033,41 @@ class Window(Adw.ApplicationWindow):
         sel = self.selection()
         if not sel or not self.stick:
             return
+        if self.sw_move.get_active() and isinstance(self.phone.src, LocalSource) is False:
+            ok, why = deleter.available()
+            if not ok:
+                self._alert("Verplaatsen kan nog niet", why + "\nZet ‘Verplaatsen’ uit om alleen te kopiëren.")
+                return
+            d = Adw.AlertDialog(
+                heading=f"{plural(len(sel), 'item', 'items')} verplaatsen?",
+                body=f"Ze worden naar {self.stick.name} gekopieerd en gecontroleerd. Alleen wat exact gelijk "
+                     "op de bestemming staat, wordt daarna van de iPhone gewist en komt in ‘Recent verwijderd’ "
+                     "(30 dagen terug te zetten). HEIC die je naar JPG omzet, blijft op de iPhone staan.\n\n"
+                     "Houd de iPhone ontgrendeld tot het klaar is.")
+            d.add_response("cancel", "Annuleren")
+            d.add_response("copy", "Alleen kopiëren")
+            d.add_response("move", "Verplaatsen")
+            d.set_response_appearance("move", Adw.ResponseAppearance.DESTRUCTIVE)
+            d.set_default_response("cancel")
+
+            def resp(dlg, r):
+                if r in ("copy", "move"):
+                    self._do_import(sel, move=(r == "move"))
+            d.connect("response", resp)
+            d.present(self)
+            return
+        self._do_import(sel, move=False)
+
+    def _alert(self, heading, body):
+        d = Adw.AlertDialog(heading=heading, body=body)
+        d.add_response("ok", "OK")
+        d.present(self)
+
+    def _do_import(self, sel, move):
+        self.copy_move = move
         cop = Copier(sel, self.stick.path, heic_to_jpg=self.sw_heic.get_active(),
                      live=self.sw_live.get_active(), skip_dupes=self.sw_dupe.get_active(),
-                     progress=lambda *a: GLib.idle_add(self._on_progress, *a))
+                     progress=lambda *a: GLib.idle_add(self._on_progress, *a), move=move)
         need = cop.total_bytes()
         free, _ = core.free_space(self.stick.path)
         if need > free:
@@ -1059,6 +1105,28 @@ class Window(Adw.ApplicationWindow):
             self.copier.cancel.set()
 
     def _copy_done(self, rep: core.CopyReport):
+        rep.deleted, rep.del_errors = [], []
+        if getattr(self, "copy_move", False) and rep.safe:
+            self.copy_file.set_label("Wissen op de iPhone… houd hem ontgrendeld")
+            self.copy_eta.set_label("")
+            self.copy_bar.set_fraction(0)
+
+            def prog(i, n, name):
+                GLib.idle_add(lambda: (self.copy_bar.set_fraction(i / max(n, 1)),
+                                       self.copy_counts.set_label(f"{nl_int(i)} van {nl_int(n)} gewist"), False)[2])
+
+            def work():
+                try:
+                    done, errs = deleter.delete_items(rep.safe, prog)
+                except Exception as e:  # noqa: BLE001
+                    done, errs = [], [f"Wissen niet gelukt: {e}"]
+                rep.deleted, rep.del_errors = done, errs
+                GLib.idle_add(self._show_done, rep)
+            threading.Thread(target=work, daemon=True).start()
+            return False
+        return self._show_done(rep)
+
+    def _show_done(self, rep: core.CopyReport):
         self.report = rep
         self.done_title.set_label("Gestopt" if rep.cancelled else ("Klaar, met problemen" if rep.errors else "Klaar"))
         self.done_sub.set_label(f"Opgeslagen in {rep.dest_dir}")
@@ -1071,6 +1139,9 @@ class Window(Adw.ApplicationWindow):
         if rep.cloud:
             rows.append(("Alleen in iCloud, niet gekopieerd", rep.cloud))
         rows.append(("Niet gelukt", len(rep.errors)))
+        if getattr(self, "copy_move", False):
+            rows.append(("Van iPhone gewist (in Recent verwijderd)", len(rep.deleted)))
+            rep.errors = rep.errors + rep.del_errors
         for title, val in rows:
             r = Adw.ActionRow(title=title)
             v = Gtk.Label(label=nl_int(val))
@@ -1088,8 +1159,69 @@ class Window(Adw.ApplicationWindow):
         if self.stick:
             self.stick.free, self.stick.total = core.free_space(self.stick.path)
             self._rebuild_sticks()
+        if rep.deleted:
+            self._remove_items(rep.deleted)
         self._demo_after_copy()
         return False
+
+    # ------------------------------------------------------------ wissen
+    def confirm_delete(self, objs, done_cb=None):
+        items = [o.item for o in objs if not o.item.cloud]
+        if not items:
+            return
+        ok, why = deleter.available()
+        if not ok or isinstance(self.phone.src, LocalSource):
+            self._alert("Verwijderen kan niet", why or "Dit is een testmap, geen iPhone.")
+            return
+        d = Adw.AlertDialog(
+            heading=f"{plural(len(items), 'item', 'items')} van je iPhone verwijderen?",
+            body="Ze worden niet gekopieerd. Op de iPhone komen ze in ‘Recent verwijderd’ en zijn ze "
+                 "30 dagen terug te zetten. Houd de iPhone ontgrendeld.")
+        d.add_response("cancel", "Annuleren")
+        d.add_response("delete", "Verwijderen")
+        d.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+        d.set_default_response("cancel")
+
+        def resp(dlg, r):
+            if r != "delete":
+                return
+            toast = Adw.Toast(title="Verwijderen…", timeout=0)
+            self.toasts.add_toast(toast)
+
+            def work():
+                try:
+                    done, errs = deleter.delete_items(items)
+                except Exception as e:  # noqa: BLE001
+                    done, errs = [], [str(e)]
+
+                def fin():
+                    toast.dismiss()
+                    msg = f"{plural(len(done), 'item', 'items')} verwijderd"
+                    if errs:
+                        msg += f", {len(errs)} niet: {errs[0]}"
+                    self.toasts.add_toast(Adw.Toast(title=msg, timeout=6))
+                    if done:
+                        self._remove_items(done)
+                    if done_cb:
+                        done_cb({id(i) for i in done})
+                    return False
+                GLib.idle_add(fin)
+            threading.Thread(target=work, daemon=True).start()
+        d.connect("response", resp)
+        d.present(self)
+
+    def _remove_items(self, gone):
+        ids = {id(i) for i in gone}
+        remaining = [i for i in self.items if id(i) not in ids]
+        if self.state == "grid":
+            self._scan_done(remaining, None)
+        else:
+            self._pending_items = remaining
+        self._show_device(sum(i.total_size(True) for i in remaining))
+
+    def on_refresh(self):
+        if self.phone and not getattr(self, "scanning", False) and self.state in ("grid", "empty"):
+            self._start_scan()
 
     def on_open_folder(self, *_):
         if getattr(self, "report", None):
@@ -1134,6 +1266,9 @@ class Window(Adw.ApplicationWindow):
 
     # ------------------------------------------------------------ test hooks
     def _demo_hooks(self):
+        if getattr(self, "_demo_done", False):
+            return
+        self._demo_done = True
         a = self.args
         if a.selecteer:
             for o in self.objs[-a.selecteer:]:
@@ -1213,7 +1348,8 @@ levelbar.space block { min-height: 4px; border-radius: 2px; }
 .swipe-count { opacity: 0.7; margin: 0 6px; }
 .swipe-bar { margin: 14px 0 8px 0; }
 .swipe-keep { background: #1f9d55; color: white; }
-.swipe-skip { background: #d6332e; color: white; }
+.swipe-skip { background: alpha(currentColor, 0.12); }
+.swipe-del { background: #d6332e; color: white; }
 .swipe-doubt { background: #d98c0d; color: white; }
 .warn { color: @error_color; font-weight: 600; }
 .pill-btn { border-radius: 99px; padding: 6px 16px; font-weight: 600; }

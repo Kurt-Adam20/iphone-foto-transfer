@@ -1,8 +1,9 @@
 """Swipe-modus: foto's één voor één beoordelen.
 
-rechts (of pijl rechts)            = meenemen naar de bestemming
-links  (of pijl links)             = niet meenemen (op de iPhone blijft alles staan)
-omhoog/omlaag (of pijl op/neer)    = twijfel, later nog eens bekijken
+rechts (of pijl rechts)  = meenemen naar de bestemming
+links  (of pijl links)   = niet meenemen (blijft op de iPhone)
+omhoog (of pijl op)      = verwijderen van de iPhone (pas na bevestiging, naar Recent verwijderd)
+omlaag (of pijl neer)    = twijfel, later nog eens bekijken
 Backspace of Ctrl+Z                = vorige terug
 """
 from __future__ import annotations
@@ -20,9 +21,9 @@ from gi.repository import Adw, Gdk, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E40
 
 import core  # noqa: E402
 
-KEEP, SKIP, DOUBT = "keep", "skip", "doubt"
-STAMP = {KEEP: ("MEENEMEN", (0.13, 0.62, 0.33)), SKIP: ("NIET MEENEMEN", (0.84, 0.20, 0.18)),
-         DOUBT: ("TWIJFEL", (0.85, 0.55, 0.05))}
+KEEP, SKIP, DOUBT, DELETE = "keep", "skip", "doubt", "delete"
+STAMP = {KEEP: ("MEENEMEN", (0.13, 0.62, 0.33)), SKIP: ("NIET MEENEMEN", (0.42, 0.45, 0.50)),
+         DOUBT: ("TWIJFEL", (0.85, 0.55, 0.05)), DELETE: ("VERWIJDEREN", (0.84, 0.20, 0.18))}
 THRESHOLD = 130
 
 
@@ -97,19 +98,23 @@ class SwipeCard(Gtk.Widget):
             self.fly(KEEP)
         elif x < -THRESHOLD:
             self.fly(SKIP)
-        elif abs(y) > THRESHOLD:
-            self.fly(DOUBT, up=y < 0)
+        elif y < -THRESHOLD:
+            self.fly(DELETE)
+        elif y > THRESHOLD:
+            self.fly(DOUBT)
         else:
             self._animate_to(0, 0, 220, None)
 
-    def fly(self, what, up=True):
+    def fly(self, what):
         w, h = self.get_width(), self.get_height()
         if what == KEEP:
             tx, ty = w * 1.2, self.dy
         elif what == SKIP:
             tx, ty = -w * 1.2, self.dy
+        elif what == DELETE:
+            tx, ty = self.dx, -h * 1.2
         else:
-            tx, ty = self.dx, (-h if up else h) * 1.2
+            tx, ty = self.dx, h * 1.2
         self._animate_to(tx, ty, 240, what)
 
     def _animate_to(self, tx, ty, ms, what):
@@ -184,7 +189,7 @@ class SwipeCard(Gtk.Widget):
         if abs(self.dx) >= abs(self.dy) and abs(self.dx) > 12:
             what = KEEP if self.dx > 0 else SKIP
         elif abs(self.dy) > 12:
-            what = DOUBT
+            what = DELETE if self.dy < 0 else DOUBT
         if what:
             a = min(1.0, max(abs(self.dx), abs(self.dy)) / THRESHOLD)
             text, rgb = STAMP[what]
@@ -199,8 +204,10 @@ class SwipeCard(Gtk.Widget):
                 bx, by, ang = x + 26, y + 30, -12
             elif what == SKIP:
                 bx, by, ang = x + cw - bw - 26, y + 30, 12
-            else:
+            elif what == DELETE:
                 bx, by, ang = x + (cw - bw) / 2, y + ch - bh - 40, 0
+            else:
+                bx, by, ang = x + (cw - bw) / 2, y + 40, 0
             snap.save()
             snap.translate(Graphene.Point().init(bx + bw / 2, by + bh / 2))
             snap.rotate(ang)
@@ -226,9 +233,10 @@ class SwipeCard(Gtk.Widget):
 class SwipePage(Gtk.Box):
     """Volledige swipe-weergave met kop, kaart en knoppen."""
 
-    def __init__(self, on_close, on_change):
+    def __init__(self, on_close, on_change, on_delete=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.on_close = on_close
+        self.on_delete = on_delete  # (objs, klaar-callback): app vraagt bevestiging en wist
         self.on_change = on_change  # (obj, nieuwe_status) zodat de selectie meeloopt
         self.objs = []
         self.pos = 0
@@ -270,6 +278,11 @@ class SwipePage(Gtk.Box):
         done.append(self.done_lbl)
         row = Gtk.Box(spacing=10)
         row.set_margin_top(16)
+        self.del_btn = Gtk.Button()
+        self.del_btn.add_css_class("destructive-action")
+        self.del_btn.add_css_class("pill-btn")
+        self.del_btn.connect("clicked", lambda *_: self._delete_now())
+        row.append(self.del_btn)
         self.doubt_btn = Gtk.Button(label="Twijfels opnieuw bekijken")
         self.doubt_btn.add_css_class("suggested-action")
         self.doubt_btn.add_css_class("pill-btn")
@@ -285,15 +298,16 @@ class SwipePage(Gtk.Box):
 
         bar = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER)
         bar.add_css_class("swipe-bar")
-        for label, what, css in (("Niet meenemen", SKIP, "swipe-skip"), ("Twijfel", DOUBT, "swipe-doubt"),
-                                 ("Meenemen", KEEP, "swipe-keep")):
+        for label, what, css in (("Niet meenemen", SKIP, "swipe-skip"), ("Verwijderen", DELETE, "swipe-del"),
+                                 ("Twijfel", DOUBT, "swipe-doubt"), ("Meenemen", KEEP, "swipe-keep")):
             b = Gtk.Button(label=label)
             b.add_css_class("pill-btn")
             b.add_css_class(css)
             b.connect("clicked", lambda _b, w=what: self.decide(w))
             bar.append(b)
         self.append(bar)
-        hint = Gtk.Label(label="Sleep de foto, of gebruik de pijltjestoetsen. Op de iPhone wordt niets gewist.")
+        hint = Gtk.Label(label="Sleep de foto of gebruik de pijltjes. Omhoog = verwijderen: dat gebeurt pas "
+                               "nadat je het bevestigt, en de foto gaat naar Recent verwijderd.")
         hint.add_css_class("dim-label")
         hint.add_css_class("caption")
         hint.set_margin_bottom(12)
@@ -311,6 +325,19 @@ class SwipePage(Gtk.Box):
         self.decisions = {}
         self._show()
         self.card.grab_focus()
+
+    def pending_delete(self):
+        return [o for o in self.objs if self.decisions.get(id(o)) == DELETE]
+
+    def _delete_now(self):
+        objs = self.pending_delete()
+        if objs and self.on_delete:
+            def done(deleted_ids):
+                for o in self.objs:
+                    if id(o.item) in deleted_ids:
+                        self.decisions.pop(id(o), None)
+                self._show()
+            self.on_delete(objs, done)
 
     def review_doubts(self):
         doubts = [o for o in self.objs if self.decisions.get(id(o)) == DOUBT]
@@ -353,8 +380,11 @@ class SwipePage(Gtk.Box):
             keep = sum(1 for v in self.decisions.values() if v == KEEP)
             skip = sum(1 for v in self.decisions.values() if v == SKIP)
             doubt = sum(1 for v in self.decisions.values() if v == DOUBT)
-            self.done_lbl.set_label(f"{keep} meenemen · {skip} niet meenemen · {doubt} twijfel")
+            dele = len(self.pending_delete())
+            self.done_lbl.set_label(f"{keep} meenemen · {skip} niet meenemen · {dele} verwijderen · {doubt} twijfel")
             self.doubt_btn.set_visible(doubt > 0)
+            self.del_btn.set_visible(dele > 0 and self.on_delete is not None)
+            self.del_btn.set_label(f"{dele} verwijderen van iPhone…")
             self.stack.set_visible_child_name("done")
             self.count_lbl.set_label(f"{len(self.objs)}/{len(self.objs)}")
             return
@@ -373,13 +403,13 @@ class SwipePage(Gtk.Box):
     def decide(self, what):
         if self.pos >= len(self.objs) or self.card.anim:
             return
-        self.card.fly(what, up=True)
+        self.card.fly(what)
 
     def _decided(self, what):
         o = self.objs[self.pos]
         self.history.append((self.pos, self.decisions.get(id(o)), o.item.selected))
         self.decisions[id(o)] = what
-        if what in (KEEP, SKIP):
+        if what in (KEEP, SKIP, DELETE):
             self.on_change(o, what == KEEP)
         self.pos += 1
         self._show()
@@ -403,9 +433,10 @@ class SwipePage(Gtk.Box):
             self.decide(KEEP)
         elif k == "Left":
             self.decide(SKIP)
-        elif k in ("Up", "Down"):
-            if self.pos < len(self.objs) and not self.card.anim:
-                self.card.fly(DOUBT, up=(k == "Up"))
+        elif k == "Up":
+            self.decide(DELETE)
+        elif k == "Down":
+            self.decide(DOUBT)
         elif k == "BackSpace" or (k in ("z", "Z") and state & Gdk.ModifierType.CONTROL_MASK):
             self.undo()
         elif k == "Escape":

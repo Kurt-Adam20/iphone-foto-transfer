@@ -276,6 +276,7 @@ class CopyReport:
     cancelled: bool = False
     cloud: int = 0
     dest_dir: str = ""
+    safe: list = field(default_factory=list)  # items waarvan het origineel gecontroleerd op de bestemming staat
 
 
 def _unique(path: Path) -> Path:
@@ -311,8 +312,9 @@ class Copier:
     """
 
     def __init__(self, items: list[MediaItem], dest_root: str, *, heic_to_jpg: bool,
-                 live: bool, skip_dupes: bool, progress=None):
+                 live: bool, skip_dupes: bool, progress=None, move: bool = False):
         self.items = items
+        self.move = move
         self.dest_root = Path(dest_root)
         self.heic_to_jpg = heic_to_jpg
         self.live = live
@@ -352,6 +354,7 @@ class Copier:
         (self.dest_root / DEST_FOLDER).mkdir(parents=True, exist_ok=True)
         manifest = self._load_manifest()
         last_save = time.monotonic()
+        ok = set()  # keys waarvan het origineel exact (SHA-256) op de bestemming staat
         for idx, (it, convert) in enumerate(jobs):
             if self.cancel.is_set():
                 rep.cancelled = True
@@ -370,11 +373,15 @@ class Copier:
                 if self.skip_dupes and prev and (self.dest_root / prev).exists():
                     rep.skipped += 1
                     rep.bytes_done += it.size
+                    if self.move and not convert and self._same(it, self.dest_root / prev):
+                        ok.add(it.key)
                     continue
                 if self.skip_dupes and not convert and target.exists() and target.stat().st_size == it.size:
                     manifest[mkey] = str(target.relative_to(self.dest_root))
                     rep.skipped += 1
                     rep.bytes_done += it.size
+                    if self.move and self._same(it, target):
+                        ok.add(it.key)
                     continue
                 if self.fat and not convert and it.size > FAT_LIMIT:
                     rep.errors.append(f"{it.name}: groter dan 4 GB, past niet op een FAT32-stick")
@@ -406,6 +413,8 @@ class Copier:
                     pass
                 rep.copied += 1
                 rep.verified += 1
+                if not convert:
+                    ok.add(it.key)
                 manifest[mkey] = str(target.relative_to(self.dest_root))
             except Exception as exc:  # fout bij één bestand: doorgaan met de rest
                 rep.errors.append(f"{it.name}: {exc}")
@@ -416,8 +425,26 @@ class Copier:
                 last_save = time.monotonic()
         self._save_manifest(manifest)
         sync_disks()
+        if self.move and not rep.cancelled:
+            # alleen wissen wat volledig en ongewijzigd veilig staat; bij een Live Photo
+            # ook de video (anders zou die met de foto verdwijnen)
+            rep.safe = [it for it in self.items if it.key in ok
+                        and (it.live_mov is None or it.live_mov.key in ok)]
         self._emit(rep, total, len(jobs), len(jobs), "", 0)
         return rep
+
+    def _same(self, it: MediaItem, dest: Path) -> bool:
+        """Is de bestaande kopie exact gelijk aan het origineel? (voor verplaatsen)"""
+        try:
+            if dest.stat().st_size != it.size:
+                return False
+            h = hashlib.sha256()
+            with it.src.open(it.path) as fh:
+                for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                    h.update(chunk)
+            return h.hexdigest() == _sha256_file(dest)
+        except Exception:
+            return False
 
     def _copy(self, it: MediaItem, part: Path, rep, total, idx, n) -> str:
         h = hashlib.sha256()
