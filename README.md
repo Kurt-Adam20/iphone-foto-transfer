@@ -13,10 +13,15 @@ Voor Linux en Windows.
 - **HEIC naar JPG.** Optioneel, met behoud van datum en EXIF.
 - **Veilig kopiëren.** Elk bestand wordt na het kopiëren opnieuw van de stick gelezen en met SHA-256 vergeleken met het origineel.
 - **Geen dubbele.** Wat al op de stick staat, wordt overgeslagen. Je kunt dus gerust later nog eens importeren.
+- **Bestemming naar keuze.** Een USB-stick, de map Afbeeldingen op deze computer, of elke andere map of schijf via *Andere map kiezen…*.
+- **Bekijken.** Het oogje rechtsboven op elke tegel opent de foto groot. Video's en Live Photos spelen af. Pijltjes = vorige/volgende, spatie = meenemen aan/uit.
+- **Swipen.** Beoordeel foto's één voor één: naar rechts = meenemen, naar links = niet meenemen, omhoog of omlaag = twijfel (die bekijk je aan het eind opnieuw). Werkt ook met de pijltjestoetsen; Backspace zet de vorige terug.
+- **Opslag van de iPhone.** Model, iOS-versie en hoeveel ruimte er nog vrij is, met een waarschuwing als hij bijna vol is.
+- **Snel.** De app gebruikt de miniaturen die iOS zelf bewaart en meerdere verbindingen tegelijk. 14.500 items inlezen duurt ongeveer 3 seconden.
 - **Netjes ontkoppelen.** Eén knop ontkoppelt iPhone en stick.
 - **Nooit wissen.** De app schrijft niets op de iPhone en wist er niets. Alles blijft op je telefoon staan.
 
-Bestanden komen op de stick in `iPhone-fotos/JJJJ/JJJJ-MM/`.
+Bestanden komen op de bestemming in `iPhone-fotos/JJJJ/JJJJ-MM/`.
 
 ### Opruimen
 
@@ -24,6 +29,7 @@ De zijbalk toont wat je waarschijnlijk niet wilt meenemen. Met één knop gaat h
 
 | Categorie | Wat |
 |---|---|
+| Alleen in iCloud | Items waarvan het origineel alleen in iCloud staat (*iCloud-opslag optimaliseren*). Die kunnen niet via de kabel; zet op de iPhone *Download en bewaar originelen* aan. |
 | Dubbele | Exacte kopieën (zelfde grootte en inhoud). De oudste blijft. |
 | Gelijkende foto's | Foto's die vlak na elkaar zijn genomen en bijna hetzelfde zijn. De scherpste is gemarkeerd als **BEWAREN**. |
 | Screenshots | Schermafbeeldingen (PNG). |

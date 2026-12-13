@@ -11,7 +11,7 @@ import os
 import sys
 import threading
 import time
-from collections import Counter, OrderedDict
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -33,6 +33,8 @@ sys.path.insert(0, str(HERE))
 import core  # noqa: E402
 import devices  # noqa: E402
 from source import LocalSource  # noqa: E402
+from preview import PreviewPage  # noqa: E402
+from swipe import SwipePage  # noqa: E402
 from core import Copier, MediaItem, human_size, month_label  # noqa: E402
 
 APP_ID = "nl.lokaal.iPhoneFotoTransfer"
@@ -74,6 +76,11 @@ def dim(text: str = "", xalign=0) -> Gtk.Label:
     return lbl
 
 
+def _fast_thread():
+    import source
+    source.PRIORITY.fast = True
+
+
 class Window(Adw.ApplicationWindow):
     def __init__(self, app, args):
         super().__init__(application=app, title="iPhone Foto Transfer")
@@ -90,7 +97,7 @@ class Window(Adw.ApplicationWindow):
         self.sticks: list[devices.Stick] = []
         self.stick: devices.Stick | None = None
         self.copier: Copier | None = None
-        self.pool = ThreadPoolExecutor(max_workers=4)
+        self.pool = ThreadPoolExecutor(max_workers=3, initializer=_fast_thread)
         self.state = None
         self.mount_attempt = 0.0
         self.scanning = False
@@ -137,6 +144,19 @@ class Window(Adw.ApplicationWindow):
         pbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         pbox.add_css_class("side-block")
         pbox.append(self.phone_name)
+        self.phone_model = dim("")
+        self.phone_model.add_css_class("caption")
+        self.phone_model.set_visible(False)
+        pbox.append(self.phone_model)
+        self.phone_space = Gtk.LevelBar(min_value=0, max_value=1)
+        self.phone_space.add_css_class("space")
+        self.phone_space.set_margin_top(6)
+        self.phone_space.set_visible(False)
+        pbox.append(self.phone_space)
+        self.phone_free = Gtk.Label(xalign=0, wrap=True)
+        self.phone_free.add_css_class("caption")
+        self.phone_free.set_visible(False)
+        pbox.append(self.phone_free)
         pbox.append(self.phone_info)
         box.append(pbox)
 
@@ -202,6 +222,11 @@ class Window(Adw.ApplicationWindow):
         self.skip_btn.connect("clicked", self.on_skip_clean)
         self.skip_btn.set_visible(False)
         hb.pack_end(self.skip_btn)
+        self.swipe_btn = Gtk.Button(label="Swipen", tooltip_text="Foto's één voor één beoordelen: "
+                                    "rechts = meenemen, links = niet, omhoog/omlaag = twijfel")
+        self.swipe_btn.add_css_class("pill-btn")
+        self.swipe_btn.connect("clicked", self.on_swipe)
+        hb.pack_end(self.swipe_btn)
         self.selall_btn = Gtk.Button(label="Selecteer alles")
         self.selall_btn.add_css_class("flat")
         self.selall_btn.connect("clicked", self.on_select_all)
@@ -268,6 +293,10 @@ class Window(Adw.ApplicationWindow):
         gsw.set_child(self.grid)
         self.stack.add_named(gsw, "grid")
 
+        self.swipe_page = SwipePage(on_close=lambda: self._set_page("grid"), on_change=self._swipe_change)
+        self.stack.add_named(self.swipe_page, "swipe")
+        self.preview_page = PreviewPage(on_close=lambda: self._set_page("grid"), on_toggle=self._swipe_change)
+        self.stack.add_named(self.preview_page, "preview")
         self.stack.add_named(self._build_copy_page(), "copy")
         self.stack.add_named(self._build_done_page(), "done")
 
@@ -386,6 +415,11 @@ class Window(Adw.ApplicationWindow):
         check.add_css_class("check")
         check.set_visible(False)
         ov.add_overlay(check)
+        eye = Gtk.Button(icon_name="view-reveal-symbolic", halign=Gtk.Align.END, valign=Gtk.Align.START,
+                         tooltip_text="Bekijken")
+        eye.add_css_class("eye")
+        eye.connect("clicked", lambda *_: self.open_preview(ov._obj))
+        ov.add_overlay(eye)
         li.set_child(ov)
         ov._parts = (pic, ring, badge, check)
 
@@ -393,6 +427,7 @@ class Window(Adw.ApplicationWindow):
         obj: MediaObj = li.get_item()
         ov = li.get_child()
         pic, ring, badge, check = ov._parts
+        ov._obj = obj
         it = obj.item
 
         def upd_badge(*_):
@@ -403,6 +438,9 @@ class Window(Adw.ApplicationWindow):
                 badge.set_visible(True)
                 if role == "BEWAREN":
                     badge.add_css_class("keep")
+            elif it.cloud:
+                badge.set_label("ICLOUD")
+                badge.set_visible(True)
             elif it.kind == "video":
                 badge.set_label("VIDEO")
                 badge.set_visible(True)
@@ -453,10 +491,18 @@ class Window(Adw.ApplicationWindow):
 
         GLib.idle_add(apply)
 
+    def _set_sel(self, o, val):
+        val = bool(val) and not o.item.cloud
+        o.item.selected = val
+        o.selected = val
+
     def _on_cell_activate(self, grid, pos):
         obj = self.store.get_item(pos)
-        obj.item.selected = not obj.item.selected
-        obj.selected = obj.item.selected
+        if obj.item.cloud:
+            self.toasts.add_toast(Adw.Toast(title="Deze staat alleen in iCloud, niet op de iPhone. "
+                                                  "Kopiëren kan dus niet via de kabel.", timeout=4))
+            return
+        self._set_sel(obj, not obj.item.selected)
         self.update_summary()
 
     # ------------------------------------------------------------ devices
@@ -529,6 +575,8 @@ class Window(Adw.ApplicationWindow):
             self.clean_list.set_visible(False)
             self.clean_hint.set_visible(True)
             self.phone_name.set_label("Niet aangesloten")
+            for w in (self.phone_model, self.phone_space, self.phone_free):
+                w.set_visible(False)
             self.phone_info.set_label("Sluit je iPhone aan met een kabel")
             if self.state != "done":
                 self._set_page("empty")
@@ -542,11 +590,21 @@ class Window(Adw.ApplicationWindow):
             new = [devices.Stick("Teststick", p, free, total, core.fs_type(p))]
         else:
             new = devices.list_sticks()
+        usb = list(new)
+        try:
+            new.append(devices.folder_dest(devices.pictures_dir(), "Deze computer (Afbeeldingen)"))
+        except OSError:
+            pass
+        known = {s.path for s in new}
+        for f in getattr(self, "extra_dests", []):
+            if f.path not in known and os.path.isdir(f.path):
+                f.free, f.total = core.free_space(f.path)
+                new.append(f)
         cur = self.stick.path if self.stick else None
         self.sticks = new
-        self.stick = next((s for s in new if s.path == cur), new[0] if len(new) == 1 else None)
+        self.stick = next((s for s in new if s.path == cur), None)
         if self.stick is None and new:
-            self.stick = new[0]
+            self.stick = usb[0] if usb else new[0]
         self._rebuild_sticks()
         self.update_summary()
         return False
@@ -577,11 +635,35 @@ class Window(Adw.ApplicationWindow):
             row.set_child(b)
             row._stick = s
             self.stick_list.append(row)
-            if self.stick is s:
-                self.stick_list.select_row(row)
-        self.stick_hint.set_visible(not self.sticks)
+        if not self.args.doel:
+            pick = Gtk.ListBoxRow()
+            lbl = Gtk.Label(label="Andere map kiezen\u2026", xalign=0)
+            lbl.set_margin_top(4)
+            lbl.set_margin_bottom(4)
+            pick.set_child(lbl)
+            pick._stick = None
+            self.stick_list.append(pick)
+        self.stick_hint.set_visible(not any(s.kind == "usb" for s in self.sticks))
 
     def _on_stick_row(self, lb, row):
+        if row._stick is None:
+            dlg = Gtk.FileDialog(title="Kies waar de foto's naartoe gaan")
+
+            def done(d, res):
+                try:
+                    f = d.select_folder_finish(res)
+                except GLib.Error:
+                    return
+                path = f.get_path()
+                if not path:
+                    return
+                dest = devices.folder_dest(path, os.path.basename(path.rstrip("/\\")) or path)
+                self.extra_dests = [x for x in getattr(self, "extra_dests", []) if x.path != path] + [dest]
+                self.stick = dest
+                self.refresh_sticks()
+
+            dlg.select_folder(self, None, done)
+            return
         self.stick = row._stick
         self._rebuild_sticks()
         self.update_summary()
@@ -626,9 +708,12 @@ class Window(Adw.ApplicationWindow):
         n_photo = sum(1 for i in items if i.kind == "photo")
         n_vid = len(items) - n_photo
         n_live = sum(1 for i in items if i.live_mov)
+        n_cloud = sum(1 for i in items if i.cloud)
+        self._show_device(sum(i.total_size(True) for i in items))
         ro = self.phone.readonly_note
         self.phone_info.set_label(f"{plural(n_photo, 'foto', 'foto’s')} · {plural(n_vid, 'video', 'video’s')}"
-                                  + (f"\n{nl_int(n_live)} Live Photos" if n_live else "") + f"\nGekoppeld, {ro}")
+                                  + (f"\n{nl_int(n_live)} Live Photos" if n_live else "")
+                                  + (f"\n{nl_int(n_cloud)} alleen in iCloud" if n_cloud else "") + f"\nGekoppeld, {ro}")
         self.filter_month = None
         self._rebuild_months()
         self._apply_filter()
@@ -640,6 +725,29 @@ class Window(Adw.ApplicationWindow):
             self.empty_page.set_description("De iPhone is gekoppeld, maar er staan geen foto's of video's in DCIM.")
         self._demo_hooks()
         return False
+
+    def _show_device(self, media_bytes):
+        info = {}
+        try:
+            info = self.phone.src.device()
+        except Exception:
+            pass
+        bits = [b for b in (info.get("model"), f"iOS {info['ios']}" if info.get("ios") else "") if b]
+        self.phone_model.set_label(" \u00b7 ".join(bits))
+        self.phone_model.set_visible(bool(bits))
+        total, free = info.get("total", 0), info.get("free", 0)
+        show = total > 0
+        self.phone_space.set_visible(show)
+        self.phone_free.set_visible(show)
+        if show:
+            used = 1 - free / total
+            self.phone_space.set_value(used)
+            self.phone_free.remove_css_class("warn")
+            txt = f"{human_size(free)} vrij van {human_size(total)}"
+            if free / total < 0.05:
+                txt = "Bijna vol: " + txt
+                self.phone_free.add_css_class("warn")
+            self.phone_free.set_label(f"{txt}\nFoto's en video's: {human_size(media_bytes)}")
 
     def _rebuild_months(self):
         while (row := self.month_list.get_row_at_index(0)) is not None:
@@ -702,7 +810,7 @@ class Window(Adw.ApplicationWindow):
             self.wtitle.set_title(c["title"])
             self.wtitle.set_subtitle(c["sub"])
             self.skip_btn.set_label(c["action"])
-            self.skip_btn.set_visible(self.state == "grid" and bool(c["show"]))
+            self.skip_btn.set_visible(self.state == "grid" and bool(c["show"]) and bool(c["action"]))
             self.update_summary()
             return
         self.skip_btn.set_visible(False)
@@ -739,6 +847,12 @@ class Window(Adw.ApplicationWindow):
             GLib.idle_add(lambda: (self.clean_rows[key].set_label(f"{int(100 * done / max(total, 1))}%"), False)[1])
 
         def work():
+            cl = core.cloud_only(items)
+            put("cloud", dict(show=cl, extras=[], roles={}, title="Alleen in iCloud",
+                              sub=(f"{plural(len(cl), 'item staat', 'items staan')} alleen in iCloud. "
+                                   "Zet op de iPhone \u201cDownload en bewaar originelen\u201d aan om ze te kunnen kopiëren.")
+                              if cl else "Alles staat op de iPhone zelf",
+                              action="", badge=nl_int(len(cl)) if cl else "geen"))
             sc = core.screenshots(items)
             put("shots", self._cat(sc, sc, {}, "Screenshots", "Niet meenemen",
                                    "schermafbeeldingen"))
@@ -816,14 +930,13 @@ class Window(Adw.ApplicationWindow):
         if cb.get_inconsistent():
             val = True
         for o in target:
-            o.item.selected = val
-            o.selected = val
+            self._set_sel(o, val)
         self.update_summary()
 
     def _sync_checks(self):
         self._updating_checks = True
         for k, cb in self._month_checks.items():
-            objs = self.objs if k == "*" else self.months.get(k, [])
+            objs = [o for o in (self.objs if k == "*" else self.months.get(k, [])) if not o.item.cloud]
             n = sum(1 for o in objs if o.item.selected)
             cb.set_inconsistent(0 < n < len(objs))
             cb.set_active(n == len(objs) and n > 0)
@@ -834,11 +947,10 @@ class Window(Adw.ApplicationWindow):
         return [self.store.get_item(i) for i in range(self.store.get_n_items())]
 
     def on_select_all(self, *_):
-        vis = self.visible_objs()
+        vis = [o for o in self.visible_objs() if not o.item.cloud]
         val = not all(o.item.selected for o in vis)
         for o in vis:
-            o.item.selected = val
-            o.selected = val
+            self._set_sel(o, val)
         self.update_summary()
 
     def selection(self):
@@ -852,7 +964,7 @@ class Window(Adw.ApplicationWindow):
             self._sync_checks()
         vis = self.visible_objs() if hasattr(self, "store") else []
         if hasattr(self, "selall_btn"):
-            self.selall_btn.set_label("Niets selecteren" if vis and all(o.item.selected for o in vis)
+            self.selall_btn.set_label("Niets selecteren" if vis and all(o.item.selected for o in vis if not o.item.cloud)
                                       else "Selecteer alles")
             self.selall_btn.set_sensitive(bool(vis) and self.state == "grid")
         parts = []
@@ -870,8 +982,28 @@ class Window(Adw.ApplicationWindow):
             self.import_btn.set_label(f"Importeer {nl_int(len(sel))}" if sel else "Importeer")
             self.import_btn.set_sensitive(bool(sel) and self.stick is not None and self.state == "grid")
 
+    def _swipe_change(self, obj, val):
+        self._set_sel(obj, val)
+        self.update_summary()
+
+    def on_swipe(self, *_):
+        objs = self.visible_objs()
+        if not objs:
+            return
+        self._set_page("swipe")
+        self.swipe_page.start(objs)
+
+    def open_preview(self, obj):
+        if obj is None:
+            return
+        self._set_page("preview")
+        self.preview_page.open(self.visible_objs(), obj)
+
     def _set_page(self, name):
         self.state = name
+        if hasattr(self, "swipe_btn"):
+            self.swipe_btn.set_visible(name == "grid")
+            self.selall_btn.set_visible(name == "grid")
         self.stack.set_visible_child_name(name)
         if hasattr(self, "bottom"):
             self.bottom.set_visible(name == "grid")
@@ -936,6 +1068,8 @@ class Window(Adw.ApplicationWindow):
                 ("Al op de stick, overgeslagen", rep.skipped)]
         if rep.converted:
             rows.append(("Waarvan omgezet naar JPG", rep.converted))
+        if rep.cloud:
+            rows.append(("Alleen in iCloud, niet gekopieerd", rep.cloud))
         rows.append(("Niet gelukt", len(rep.errors)))
         for title, val in rows:
             r = Adw.ActionRow(title=title)
@@ -947,6 +1081,8 @@ class Window(Adw.ApplicationWindow):
         self.done_errors.set_label("\n".join(rep.errors[:8]) + ("\n…" if len(rep.errors) > 8 else ""))
         self.done_errors.set_visible(bool(rep.errors))
         self.eject_btn.set_sensitive(True)
+        usb = bool(self.stick and self.stick.kind == "usb")
+        self.eject_btn.set_label("Ontkoppel iPhone en stick" if usb else "Ontkoppel iPhone")
         self.copier = None
         self._set_page("done")
         if self.stick:
@@ -991,7 +1127,7 @@ class Window(Adw.ApplicationWindow):
             devices.unmount_phone(self.phone, lambda ok, m: fin("iPhone", ok, m))
         else:
             fin("iPhone", True, "")
-        if self.stick:
+        if self.stick and self.stick.kind == "usb":
             devices.eject_stick(self.stick, lambda ok, m: fin("Stick", ok, m))
         else:
             fin("Stick", True, "")
@@ -1015,6 +1151,10 @@ class Window(Adw.ApplicationWindow):
                     return False
                 return True
             GLib.timeout_add(500, go)
+        if a.swipe:
+            GLib.timeout_add(int(a.swipe * 1000), lambda: (self.on_swipe(), False)[1])
+        if a.voorbeeld is not None:
+            GLib.timeout_add(1200, lambda: (self.open_preview(self.visible_objs()[a.voorbeeld]), False)[1])
         if a.kopieer:
             GLib.timeout_add(1500, lambda: (self.on_import(), False)[1])
         elif a.screenshot:
@@ -1039,7 +1179,7 @@ class Window(Adw.ApplicationWindow):
         return False
 
 
-CLEAN_CATS = [("dups", "Dubbele"), ("similar", "Gelijkende foto's"), ("shots", "Screenshots"),
+CLEAN_CATS = [("cloud", "Alleen in iCloud"), ("dups", "Dubbele"), ("similar", "Gelijkende foto's"), ("shots", "Screenshots"),
               ("live", "Live Photos"), ("big", "Grote video's")]
 
 CSS = """
@@ -1064,6 +1204,18 @@ levelbar.space block { min-height: 4px; border-radius: 2px; }
 .bottom-bar { padding: 10px 18px; border-top: 1px solid alpha(currentColor, 0.1); }
 .summary { font-weight: 500; font-feature-settings: "tnum"; }
 .badge.keep { background: @accent_bg_color; border-radius: 4px; padding: 1px 5px; text-shadow: none; }
+.eye { min-width: 26px; min-height: 26px; padding: 0; margin: 6px; border-radius: 13px;
+       background: alpha(black, 0.45); color: white; opacity: 0.8; transition: opacity 120ms; }
+.thumb:hover .eye { opacity: 1; }
+.eye:hover { background: alpha(black, 0.7); }
+.swipe-top { padding: 10px 16px; }
+.swipe-date { font-weight: 600; font-size: 15px; }
+.swipe-count { opacity: 0.7; margin: 0 6px; }
+.swipe-bar { margin: 14px 0 8px 0; }
+.swipe-keep { background: #1f9d55; color: white; }
+.swipe-skip { background: #d6332e; color: white; }
+.swipe-doubt { background: #d98c0d; color: white; }
+.warn { color: @error_color; font-weight: 600; }
 .pill-btn { border-radius: 99px; padding: 6px 16px; font-weight: 600; }
 .steps { margin-top: 8px; }
 .step-row { padding: 12px 4px; border-bottom: 1px solid alpha(currentColor, 0.1); }
@@ -1124,6 +1276,8 @@ def main():
     ap.add_argument("--kopieer", action="store_true", help="test: start meteen met kopiëren")
     ap.add_argument("--screenshot", help="test: sla een screenshot op en sluit af")
     ap.add_argument("--na", type=float, default=3.0, help="test: seconden tot de screenshot")
+    ap.add_argument("--swipe", type=float, help="test: open de swipe-modus na zoveel seconden")
+    ap.add_argument("--voorbeeld", type=int, help="test: open het voorbeeld van item N in het raster")
     ap.add_argument("--opruimen", help="test: open deze opruimcategorie (dups, similar, shots, live, big)")
     ap.add_argument("--backend", choices=["ifuse", "afc", "gvfs"], help="kies hoe de iPhone gelezen wordt")
     ap.add_argument("--donker", action="store_true")

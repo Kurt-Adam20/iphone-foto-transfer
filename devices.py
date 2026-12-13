@@ -43,6 +43,7 @@ class Stick:
     total: int
     fstype: str
     mount: object = None  # Gio.Mount (Linux) of stationsletter (Windows)
+    kind: str = "usb"     # "usb" of "folder"
 
 
 class PhoneState:
@@ -271,6 +272,25 @@ def unmount_phone(phone: Phone, callback):
         phone.mount.unmount_with_operation(Gio.MountUnmountFlags.NONE, None, None, done)
         return
     callback(True, "")
+
+
+def pictures_dir() -> str:
+    if WINDOWS:
+        return os.path.join(os.path.expanduser("~"), "Pictures")
+    try:
+        from gi.repository import GLib as _G
+        d = _G.get_user_special_dir(_G.UserDirectory.DIRECTORY_PICTURES)
+        if d:
+            return d
+    except Exception:
+        pass
+    return os.path.join(os.path.expanduser("~"), "Afbeeldingen")
+
+
+def folder_dest(path: str, name: str) -> Stick:
+    os.makedirs(path, exist_ok=True)
+    free, total = free_space(path)
+    return Stick(name, path, free, total, fs_type(path), None, "folder")
 
 
 def eject_stick(stick: Stick, callback):

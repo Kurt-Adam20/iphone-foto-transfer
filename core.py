@@ -136,6 +136,11 @@ class MediaItem:
         return datetime.fromtimestamp(self.mtime).strftime("%Y-%m")
 
     @property
+    def cloud(self) -> bool:
+        """0 bytes: iCloud-opslag optimaliseren, het origineel staat alleen in iCloud."""
+        return self.size == 0
+
+    @property
     def is_heic(self) -> bool:
         return Path(self.name).suffix.lower() in HEIC_EXT
 
@@ -201,7 +206,16 @@ def make_thumbnail(item: MediaItem) -> str | None:
         return str(out)
     tmp = out.with_name(f"{out.stem}.{threading.get_ident()}.tmp.jpg")
     try:
+        # 1. de miniatuur die iOS zelf bewaart: klein en snel, ook voor video's
+        tb = item.src.thumb_bytes(item.rel) if hasattr(item.src, "thumb_bytes") else None
+        if tb:
+            with Image.open(io.BytesIO(tb)) as im:
+                im.draft("RGB", (THUMB_SIZE * 2, THUMB_SIZE * 2))
+                _save_atomic(_square(ImageOps.exif_transpose(im)), out)
+            return str(out)
         if item.kind == "video":
+            if item.src.local_path(item.path) is None:
+                return None  # nooit een hele video over de kabel halen voor een voorbeeld
             ff = ffmpeg_exe()
             if not ff:
                 return None
@@ -260,6 +274,7 @@ class CopyReport:
     bytes_done: int = 0
     errors: list[str] = field(default_factory=list)
     cancelled: bool = False
+    cloud: int = 0
     dest_dir: str = ""
 
 
@@ -347,6 +362,9 @@ class Copier:
             name = Path(it.name).stem + ".JPG" if convert else it.name
             target = folder / name
             mkey = it.key + ("|jpg" if convert else "")
+            if it.cloud:
+                rep.cloud += 1
+                continue
             try:
                 prev = manifest.get(mkey)
                 if self.skip_dupes and prev and (self.dest_root / prev).exists():
@@ -467,21 +485,33 @@ def find_duplicates(items: list[MediaItem], progress=None) -> list[list[MediaIte
     """Exacte kopieën: zelfde grootte en zelfde inhoud. Oudste eerst (die blijft)."""
     by_size: dict[int, list[MediaItem]] = {}
     for it in items:
-        by_size.setdefault(it.size, []).append(it)
+        if it.size > 0:
+            by_size.setdefault(it.size, []).append(it)
     cands = [g for g in by_size.values() if len(g) > 1]
+    flat = [it for g in cands for it in g]
+    hashes: dict[int, str] = {}
+
+    def h(it):
+        try:
+            return id(it), _quick_hash_item(it)
+        except Exception:
+            return id(it), None
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as ex:  # 2 van de 4 verbindingen, de rest blijft voor miniaturen
+        for n, (k, v) in enumerate(ex.map(h, flat)):
+            hashes[k] = v
+            if progress and n % 20 == 0:
+                progress(n + 1, len(flat))
     groups = []
-    for n, g in enumerate(cands):
+    for g in cands:
         by_hash: dict[str, list[MediaItem]] = {}
         for it in g:
-            try:
-                by_hash.setdefault(_quick_hash_item(it), []).append(it)
-            except Exception:
-                pass
+            if hashes.get(id(it)):
+                by_hash.setdefault(hashes[id(it)], []).append(it)
         for grp in by_hash.values():
             if len(grp) > 1:
                 groups.append(sorted(grp, key=lambda i: (i.mtime, i.name)))
-        if progress:
-            progress(n + 1, len(cands))
     return groups
 
 
@@ -495,6 +525,7 @@ def _dhash_and_sharpness(thumb: str) -> tuple[int, float]:
         for r in range(8):
             for c in range(8):
                 bits = (bits << 1) | (px[r * 9 + c] > px[r * 9 + c + 1])
+        g.thumbnail((160, 160))
         sharp = ImageStat.Stat(g.filter(ImageFilter.FIND_EDGES)).var[0]
     return bits, sharp
 
@@ -503,7 +534,8 @@ def find_similar(items: list[MediaItem], gap: float = 8.0, max_dist: int = 10,
                  progress=None) -> list[tuple[list[MediaItem], MediaItem]]:
     """Gelijkende foto's: kort na elkaar genomen en bijna hetzelfde beeld.
     Geeft (groep, scherpste) terug; de scherpste is de aanrader om te houden."""
-    photos = sorted((i for i in items if i.kind == "photo" and Path(i.name).suffix.lower() not in SCREEN_EXT),
+    photos = sorted((i for i in items if i.kind == "photo" and not i.cloud
+                     and Path(i.name).suffix.lower() not in SCREEN_EXT),
                     key=lambda i: i.mtime)
     runs, cur = [], []
     for it in photos:
@@ -515,20 +547,24 @@ def find_similar(items: list[MediaItem], gap: float = 8.0, max_dist: int = 10,
     if len(cur) > 1:
         runs.append(cur)
     total = sum(len(r) for r in runs)
-    done = 0
     out = []
     feats = {}
+
+    def feat(it):
+        t = make_thumbnail(it)
+        try:
+            return id(it), (_dhash_and_sharpness(t) if t else None)
+        except Exception:
+            return id(it), None
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as ex:  # miniaturen van iOS zelf: klein en snel
+        for n, (k, v) in enumerate(ex.map(feat, [it for run in runs for it in run])):
+            if v:
+                feats[k] = v
+            if progress and n % 10 == 0:
+                progress(n + 1, total)
     for run in runs:
-        for it in run:
-            t = make_thumbnail(it)
-            done += 1
-            if progress:
-                progress(done, total)
-            if t:
-                try:
-                    feats[id(it)] = _dhash_and_sharpness(t)
-                except Exception:
-                    pass
         grp: list[MediaItem] = []
         for it in run:
             if id(it) not in feats:
@@ -542,6 +578,10 @@ def find_similar(items: list[MediaItem], gap: float = 8.0, max_dist: int = 10,
         if len(grp) > 1:
             out.append(grp)
     return [(g, max(g, key=lambda i: feats[id(i)][1])) for g in out]
+
+
+def cloud_only(items):
+    return [i for i in items if i.cloud]
 
 
 def screenshots(items):
