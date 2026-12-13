@@ -33,9 +33,14 @@ def available() -> tuple[bool, str]:
             return True, ""
         except ImportError:
             return False, "comtypes ontbreekt"
+    try:
+        import gphoto2  # noqa: F401
+        return True, ""
+    except ImportError:
+        pass
     if shutil.which("gphoto2"):
         return True, ""
-    return False, "Installeer gphoto2: sudo apt install gphoto2"
+    return False, "Installeer gphoto2: pip install gphoto2 (of sudo apt install gphoto2)"
 
 
 def delete_items(items, progress=None) -> tuple[list, list]:
@@ -44,14 +49,99 @@ def delete_items(items, progress=None) -> tuple[list, list]:
         return [], []
     if WINDOWS:
         return _WpdDeleter().delete(items, progress)
-    return _GphotoDeleter().delete(items, progress)
+    try:
+        import gphoto2  # noqa: F401
+        return _PyGphotoDeleter().delete(items, progress)
+    except ImportError:
+        return _GphotoDeleter().delete(items, progress)
+
+
+class _PyGphotoDeleter:
+    """Eén PTP-sessie voor alles (gphoto2-CLI leest bij elke opdracht alle items opnieuw in)."""
+
+    def delete(self, items, progress):
+        import gphoto2 as gp
+        cam = gp.Camera()
+        try:
+            cam.init()
+        except gp.GPhoto2Error as e:
+            if "claim" in str(e).lower() or e.code == -53:
+                raise DeleteError("De iPhone is bezet door een ander programma. Sluit dat en probeer opnieuw.")
+            raise DeleteError("De iPhone is niet bereikbaar als camera. Ontgrendel hem en houd het scherm aan.")
+        try:
+            stores = [n for n, _ in cam.folder_list_folders("/")]
+            if not stores:
+                raise DeleteError("De iPhone toont geen foto's. Ontgrendel hem en probeer opnieuw.")
+            store = "/" + stores[0]
+            folders = [n for n, _ in cam.folder_list_folders(store)]
+            if not folders:
+                raise DeleteError("De iPhone is vergrendeld. Ontgrendel hem en houd het scherm aan.")
+            cache = {}
+
+            def listing(f):
+                if f not in cache:
+                    cache[f] = [n for n, _ in cam.folder_list_files(f"{store}/{f}")]
+                return cache[f]
+
+            def size_of(f, name):
+                try:
+                    return int(cam.file_get_info(f"{store}/{f}", name).file.size)
+                except gp.GPhoto2Error:
+                    return -1
+
+            def find(f_obj):
+                stem = os.path.splitext(f_obj.name)[0].upper()
+                ext = os.path.splitext(f_obj.name)[1].upper()
+                month = datetime.fromtimestamp(f_obj.mtime).strftime("%Y%m")
+                near = [f for f in folders if f[:6] in (month, _shift(month, -1), _shift(month, 1))]
+                hits = []
+                for f in near:
+                    for name in listing(f):
+                        if os.path.splitext(name)[0].upper() != stem:
+                            continue
+                        pext = os.path.splitext(name)[1].upper()
+                        if pext == ext and size_of(f, name) == f_obj.size:
+                            hits.append((f, name))
+                        elif ext in (".HEIC", ".HEIF") and pext in (".JPG", ".JPEG"):
+                            hits.append((f, name))   # iOS zet HEIC via PTP om: andere grootte
+                return hits
+
+            done, errors = [], []
+            for k, it in enumerate(items):
+                hits = find(it)
+                if len(hits) != 1:
+                    why = "niet gevonden" if not hits else "niet eenduidig"
+                    errors.append(f"{it.name}: {why} via de cameraverbinding, niet gewist")
+                    continue
+                f, name = hits[0]
+                try:
+                    cam.file_delete(f"{store}/{f}", name)
+                    done.append(it)
+                    cache.pop(f, None)
+                except gp.GPhoto2Error as e:
+                    errors.append(f"{it.name}: {e}")
+                    continue
+                if it.live_mov is not None:  # losse Live-video die eventueel zichtbaar blijft
+                    for f2, n2 in find(it.live_mov):
+                        try:
+                            cam.file_delete(f"{store}/{f2}", n2)
+                        except gp.GPhoto2Error:
+                            pass
+                if progress:
+                    progress(k + 1, len(items), it.name)
+            return done, errors
+        finally:
+            try:
+                cam.exit()
+            except Exception:
+                pass
 
 
 # ---------------------------------------------------------------- Linux
 class _GphotoDeleter:
     LINE = re.compile(r"^#(\d+)\s+(\S+)\s+(\S+)\s+(\d+)\s+KB")
 
-    def _run(self, *args, timeout=90):
+    def _run(self, *args, timeout=600):
         # de iPhone mag maar door één programma tegelijk via PTP gebruikt worden
         try:
             r = subprocess.run(["gphoto2", *args], capture_output=True, text=True, timeout=timeout)

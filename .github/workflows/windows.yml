@@ -57,6 +57,11 @@ jobs:
         timeout-minutes: 25
         run: |
           $env:PATH = "C:\gtk\bin;" + $env:PATH
+          # PyInstaller analyseert in aparte processen; daar moet GTK ook vindbaar zijn
+          New-Item -ItemType Directory -Force ci-site | Out-Null
+          Set-Content ci-site\sitecustomize.py "import os`nos.add_dll_directory(r'C:\gtk\bin')"
+          $env:PYTHONPATH = (Resolve-Path ci-site).Path
+          python -c "import gi; print('gi via sitecustomize ok')"
           pyinstaller --noconfirm --windowed --disable-windowed-traceback --name "iPhone Foto Transfer" `
             --add-data "fonts;fonts" `
             --collect-all pillow_heif --collect-all pymobiledevice3 --collect-all imageio_ffmpeg --collect-all comtypes `
