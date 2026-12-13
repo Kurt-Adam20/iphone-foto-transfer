@@ -64,6 +64,9 @@ jobs:
           python -c "import gi; print('gi via sitecustomize ok')"
           pyinstaller --noconfirm --windowed --disable-windowed-traceback --name "iPhone Foto Transfer" `
             --add-data "fonts;fonts" `
+            --add-data "C:\gtk\lib\girepository-1.0;gi_typelibs" `
+            --add-binary "C:\gtk\bin\*.dll;." `
+            --add-data "C:\gtk\lib\gdk-pixbuf-2.0;lib/gdk-pixbuf-2.0" `
             --add-data "C:\gtk\share\glib-2.0\schemas;share/glib-2.0/schemas" `
             --add-data "C:\gtk\share\icons\Adwaita;share/icons/Adwaita" `
             --add-data "C:\gtk\share\icons\hicolor;share/icons/hicolor" `

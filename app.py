@@ -47,6 +47,11 @@ if sys.platform.startswith("win") and getattr(sys, "frozen", False):
     if os.path.isdir(_schemas):
         os.environ.setdefault("GSETTINGS_SCHEMA_DIR", _schemas)
     os.environ.setdefault("XDG_DATA_DIRS", os.path.join(_base, "share"))
+    # GTK 4 (niet GTK 3): typelibs en DLL's staan in de exe-map
+    os.environ["GI_TYPELIB_PATH"] = os.path.join(_base, "gi_typelibs")
+    os.add_dll_directory(_base)
+    print("typelibs:", [f for f in os.listdir(os.environ["GI_TYPELIB_PATH"]) if f.startswith(("Gtk", "Adw"))]
+          if os.path.isdir(os.environ["GI_TYPELIB_PATH"]) else "geen", flush=True)
     print("share aanwezig:", sorted(os.listdir(os.path.join(_base, "share")))
           if os.path.isdir(os.path.join(_base, "share")) else "nee", flush=True)
 
