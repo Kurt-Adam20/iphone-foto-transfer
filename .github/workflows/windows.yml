@@ -54,14 +54,24 @@ jobs:
 
       - name: Exe bouwen
         shell: pwsh
+        timeout-minutes: 25
         run: |
-          pyinstaller --noconfirm --windowed --name "iPhone Foto Transfer" `
+          $env:PATH = "C:\gtk\bin;" + $env:PATH
+          pyinstaller --noconfirm --windowed --disable-windowed-traceback --name "iPhone Foto Transfer" `
             --add-data "fonts;fonts" `
             --collect-all pillow_heif --collect-all pymobiledevice3 --collect-all imageio_ffmpeg --collect-all comtypes `
             --hidden-import gi.repository.Adw --hidden-import gi.repository.Gtk `
             app.py
+
+      - name: Exe testen
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
           python tools/make_testdata.py testdata2
-          & "dist\iPhone Foto Transfer\iPhone Foto Transfer.exe" --bron testdata2\DCIM --doel testdata2\stick --selecteer 4 --kopieer --screenshot screenshot-exe.png | Out-Default
+          $exe = "dist\iPhone Foto Transfer\iPhone Foto Transfer.exe"
+          $p = Start-Process -FilePath $exe -PassThru -ArgumentList @("--bron","testdata2\DCIM","--doel","testdata2\stick","--selecteer","4","--kopieer","--screenshot","screenshot-exe.png","--log","exe-log.txt")
+          if (-not $p.WaitForExit(180000)) { $p.Kill(); Write-Host "exe reageert niet binnen 3 minuten" }
+          if (Test-Path exe-log.txt) { Get-Content exe-log.txt | Select-Object -Last 40 }
           if (-not (Test-Path screenshot-exe.png)) { throw "exe start niet" }
           Compress-Archive "dist\iPhone Foto Transfer" iPhone-Foto-Transfer-Windows.zip
 
@@ -72,6 +82,7 @@ jobs:
             iPhone-Foto-Transfer-Windows.zip
             screenshot-windows.png
             screenshot-exe.png
+            exe-log.txt
 
       - name: Release bij tag
         if: startsWith(github.ref, 'refs/tags/v')

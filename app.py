@@ -1412,6 +1412,7 @@ def main():
     ap.add_argument("--kopieer", action="store_true", help="test: start meteen met kopiëren")
     ap.add_argument("--screenshot", help="test: sla een screenshot op en sluit af")
     ap.add_argument("--na", type=float, default=3.0, help="test: seconden tot de screenshot")
+    ap.add_argument("--log", help="schrijf uitvoer en fouten naar dit bestand (handig voor de Windows-exe)")
     ap.add_argument("--swipe", type=float, help="test: open de swipe-modus na zoveel seconden")
     ap.add_argument("--voorbeeld", type=int, help="test: open het voorbeeld van item N in het raster")
     ap.add_argument("--opruimen", help="test: open deze opruimcategorie (dups, similar, shots, live, big)")
@@ -1419,6 +1420,15 @@ def main():
     ap.add_argument("--donker", action="store_true")
     ap.add_argument("--licht", action="store_true")
     args = ap.parse_args()
+    if args.log or sys.stdout is None:
+        # in de Windows-exe (zonder console) gaan uitvoer en fouten naar een logbestand
+        path = args.log or str(core.CACHE_DIR / "app-log.txt")
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+            fh = open(path, "a", encoding="utf-8", buffering=1)
+            sys.stdout = sys.stderr = fh
+        except OSError:
+            pass
     register_fonts()
     return App(args).run([sys.argv[0]])
 
