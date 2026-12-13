@@ -15,7 +15,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.15"
 
       - name: GTK4 en libadwaita (gvsbuild)
         shell: pwsh
@@ -33,15 +33,19 @@ jobs:
           $env:LIB = "C:\gtk\lib;$env:LIB"
           $env:INCLUDE = "C:\gtk\include;C:\gtk\include\cairo;C:\gtk\include\glib-2.0;C:\gtk\include\gobject-introspection-1.0;C:\gtk\lib\glib-2.0\include;$env:INCLUDE"
           python -m pip install --upgrade pip
-          $gi = Get-ChildItem C:\gtk\wheels\PyGObject*cp312*.whl -ErrorAction SilentlyContinue | Select-Object -First 1
-          $ca = Get-ChildItem C:\gtk\wheels\pycairo*cp312*.whl -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($gi -and $ca) { pip install $ca.FullName $gi.FullName } else { pip install pycairo pygobject }
+          $gi = Get-ChildItem C:\gtk\wheels\pygobject*.whl | Select-Object -First 1
+          $ca = Get-ChildItem C:\gtk\wheels\pycairo*.whl | Select-Object -First 1
+          pip install $ca.FullName $gi.FullName
+          if ($LASTEXITCODE -ne 0) { throw "PyGObject installeren mislukt" }
           pip install -r requirements.txt pyinstaller
+          if ($LASTEXITCODE -ne 0) { throw "pakketten installeren mislukt" }
+          python -c "import gi; gi.require_version('Adw','1'); from gi.repository import Adw, Gtk; print('GTK', Gtk.get_major_version(), Gtk.get_minor_version())"
 
       - name: Test met nep-iPhone (kopiëren + screenshot)
         shell: pwsh
         run: |
           python tools/make_testdata.py testdata
+          $env:PYTHONUTF8 = "1"
           python app.py --bron testdata\DCIM --doel testdata\stick --selecteer 6 --kopieer --screenshot screenshot-windows.png --licht
           $n = (Get-ChildItem testdata\stick\iPhone-fotos -Recurse -File | Where-Object { $_.Name -notlike ".*" }).Count
           Write-Host "gekopieerd: $n"
