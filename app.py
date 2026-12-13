@@ -15,17 +15,55 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+def _early_log():
+    """Log zo vroeg mogelijk: de Windows-exe heeft geen console, en een crash bij het
+    laden van GTK zou anders onzichtbaar blijven."""
+    path = None
+    if "--log" in sys.argv[:-1]:
+        path = sys.argv[sys.argv.index("--log") + 1]
+    elif sys.stdout is None or getattr(sys, "frozen", False):
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        path = os.path.join(base, "iPhoneFotoTransfer", "app-log.txt")
+    if not path:
+        return
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        fh = open(path, "a", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stderr = fh
+        import faulthandler
+        faulthandler.enable(fh)
+        print(f"--- start {time.strftime('%Y-%m-%d %H:%M:%S')} frozen={getattr(sys, 'frozen', False)} "
+              f"exe={sys.executable}", flush=True)
+    except OSError:
+        pass
+
+
+_early_log()
+
+if sys.platform.startswith("win") and getattr(sys, "frozen", False):
+    # in de exe: GTK-gegevens (schema's, pictogrammen) staan naast de exe
+    _base = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+    _schemas = os.path.join(_base, "share", "glib-2.0", "schemas")
+    if os.path.isdir(_schemas):
+        os.environ.setdefault("GSETTINGS_SCHEMA_DIR", _schemas)
+    os.environ.setdefault("XDG_DATA_DIRS", os.path.join(_base, "share"))
+    print("share aanwezig:", sorted(os.listdir(os.path.join(_base, "share")))
+          if os.path.isdir(os.path.join(_base, "share")) else "nee", flush=True)
+
 if sys.platform.startswith("win") and not getattr(sys, "frozen", False):
     # Windows-Python zoekt DLL's niet via PATH: wijs de GTK-map expliciet aan
     for _d in (os.environ.get("GTK_BIN"), r"C:\gtk\bin"):
         if _d and os.path.isdir(_d):
             os.add_dll_directory(_d)
 
+print("gi laden", flush=True)
 import gi  # noqa: E402
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk  # noqa: E402
+
+print("GTK geladen", Gtk.get_major_version(), Gtk.get_minor_version(), flush=True)
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -1420,15 +1458,6 @@ def main():
     ap.add_argument("--donker", action="store_true")
     ap.add_argument("--licht", action="store_true")
     args = ap.parse_args()
-    if args.log or sys.stdout is None:
-        # in de Windows-exe (zonder console) gaan uitvoer en fouten naar een logbestand
-        path = args.log or str(core.CACHE_DIR / "app-log.txt")
-        try:
-            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-            fh = open(path, "a", encoding="utf-8", buffering=1)
-            sys.stdout = sys.stderr = fh
-        except OSError:
-            pass
     register_fonts()
     return App(args).run([sys.argv[0]])
 

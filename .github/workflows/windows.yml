@@ -64,6 +64,9 @@ jobs:
           python -c "import gi; print('gi via sitecustomize ok')"
           pyinstaller --noconfirm --windowed --disable-windowed-traceback --name "iPhone Foto Transfer" `
             --add-data "fonts;fonts" `
+            --add-data "C:\gtk\share\glib-2.0\schemas;share/glib-2.0/schemas" `
+            --add-data "C:\gtk\share\icons\Adwaita;share/icons/Adwaita" `
+            --add-data "C:\gtk\share\icons\hicolor;share/icons/hicolor" `
             --collect-all pillow_heif --collect-all pymobiledevice3 --collect-all imageio_ffmpeg --collect-all comtypes `
             --hidden-import gi.repository.Adw --hidden-import gi.repository.Gtk `
             app.py
@@ -74,9 +77,10 @@ jobs:
         run: |
           python tools/make_testdata.py testdata2
           $exe = "dist\iPhone Foto Transfer\iPhone Foto Transfer.exe"
-          $p = Start-Process -FilePath $exe -PassThru -ArgumentList @("--bron","testdata2\DCIM","--doel","testdata2\stick","--selecteer","4","--kopieer","--screenshot","screenshot-exe.png","--log","exe-log.txt")
+          $p = Start-Process -FilePath $exe -PassThru -WorkingDirectory (Get-Location) -ArgumentList @("--bron","testdata2\DCIM","--doel","testdata2\stick","--selecteer","4","--kopieer","--screenshot","screenshot-exe.png","--log","exe-log.txt")
           if (-not $p.WaitForExit(180000)) { $p.Kill(); Write-Host "exe reageert niet binnen 3 minuten" }
-          if (Test-Path exe-log.txt) { Get-Content exe-log.txt | Select-Object -Last 40 }
+          if (Test-Path exe-log.txt) { Get-Content exe-log.txt | Select-Object -Last 60 } else { Write-Host "geen exe-log.txt" }
+          Get-ChildItem "dist\iPhone Foto Transfer\_internal" -Directory | Select-Object -ExpandProperty Name
           if (-not (Test-Path screenshot-exe.png)) { throw "exe start niet" }
           Compress-Archive "dist\iPhone Foto Transfer" iPhone-Foto-Transfer-Windows.zip
 
