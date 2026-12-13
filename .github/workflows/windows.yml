@@ -1,0 +1,75 @@
+name: Windows
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      GVSBUILD: "2026.10.0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: GTK4 en libadwaita (gvsbuild)
+        shell: pwsh
+        run: |
+          $url = "https://github.com/wingtk/gvsbuild/releases/download/$env:GVSBUILD/GTK4_Gvsbuild_$($env:GVSBUILD)_x64.zip"
+          Invoke-WebRequest $url -OutFile gtk.zip
+          Expand-Archive gtk.zip C:\gtk
+          Get-ChildItem C:\gtk\wheels -ErrorAction SilentlyContinue | Select-Object Name
+          "C:\gtk\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+
+      - name: Python-pakketten
+        shell: pwsh
+        run: |
+          $env:PKG_CONFIG_PATH = "C:\gtk\lib\pkgconfig"
+          $env:LIB = "C:\gtk\lib;$env:LIB"
+          $env:INCLUDE = "C:\gtk\include;C:\gtk\include\cairo;C:\gtk\include\glib-2.0;C:\gtk\include\gobject-introspection-1.0;C:\gtk\lib\glib-2.0\include;$env:INCLUDE"
+          python -m pip install --upgrade pip
+          $gi = Get-ChildItem C:\gtk\wheels\PyGObject*cp312*.whl -ErrorAction SilentlyContinue | Select-Object -First 1
+          $ca = Get-ChildItem C:\gtk\wheels\pycairo*cp312*.whl -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($gi -and $ca) { pip install $ca.FullName $gi.FullName } else { pip install pycairo pygobject }
+          pip install -r requirements.txt pyinstaller
+
+      - name: Test met nep-iPhone (kopiëren + screenshot)
+        shell: pwsh
+        run: |
+          python tools/make_testdata.py testdata
+          python app.py --bron testdata\DCIM --doel testdata\stick --selecteer 6 --kopieer --screenshot screenshot-windows.png --licht
+          $n = (Get-ChildItem testdata\stick\iPhone-fotos -Recurse -File | Where-Object { $_.Name -notlike ".*" }).Count
+          Write-Host "gekopieerd: $n"
+          if ($n -lt 6) { throw "kopie mislukt" }
+
+      - name: Exe bouwen
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --windowed --name "iPhone Foto Transfer" `
+            --add-data "fonts;fonts" `
+            --collect-all pillow_heif --collect-all pymobiledevice3 --collect-all imageio_ffmpeg `
+            --hidden-import gi.repository.Adw --hidden-import gi.repository.Gtk `
+            app.py
+          python tools/make_testdata.py testdata2
+          & "dist\iPhone Foto Transfer\iPhone Foto Transfer.exe" --bron testdata2\DCIM --doel testdata2\stick --selecteer 4 --kopieer --screenshot screenshot-exe.png | Out-Default
+          if (-not (Test-Path screenshot-exe.png)) { throw "exe start niet" }
+          Compress-Archive "dist\iPhone Foto Transfer" iPhone-Foto-Transfer-Windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iPhone-Foto-Transfer-Windows
+          path: |
+            iPhone-Foto-Transfer-Windows.zip
+            screenshot-windows.png
+            screenshot-exe.png
+
+      - name: Release bij tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: iPhone-Foto-Transfer-Windows.zip
